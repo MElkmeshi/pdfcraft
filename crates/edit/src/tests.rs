@@ -9048,6 +9048,23 @@ fn hebrew_page(content: &str) -> Document {
     Document::open(Arc::new(out)).unwrap()
 }
 
+/// The report: typing Arabic into a Latin paragraph failed (the Japanese fallback faces have no Arabic).
+/// It is drawn joined from the bundled Arabic face beside the paragraph's own font, reads back as
+/// typed, and can be edited again.
+#[test]
+fn arabic_typed_into_a_latin_paragraph_is_drawn_and_reads_back_as_typed() {
+    if pdfcraft_fonts::document_arabic_font().is_none() {
+        return;
+    }
+    let mut doc = text_page("BT /F1 14 Tf 72 700 Td (Customer name: John Smith) Tj ET");
+    for typed in ["Customer name: محمد الاسم", "Customer name: سلام"] {
+        text::rewrite_block(&mut doc, 0, 0, Some(typed), &text::BlockStyle::default()).unwrap();
+        doc = reopen(&doc);
+        let blocks: Vec<String> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+        assert_eq!(blocks, [typed]);
+    }
+}
+
 /// The report: Edit text showed "בדיוק" (exactly) reversed, because the line was read in the
 /// order the page draws it.
 #[test]

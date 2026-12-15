@@ -42,6 +42,9 @@ const JAPANESE_FONT_NAME: &str = "PCJapanese";
 /// The `/Name` of the Type 3 fonts generated for Hebrew text.
 const HEBREW_FONT_NAME: &str = "PCHebrew";
 
+/// The `/Name` of the Type 3 fonts generated for Arabic text.
+const ARABIC_FONT_NAME: &str = "PCArabic";
+
 /// The `/Name` of the Type 3 fonts generated from the bundled Latin (Inter) face.
 const LATIN_FONT_NAME: &str = "PCLatin";
 
@@ -50,14 +53,20 @@ const LATIN_FONT_NAME: &str = "PCLatin";
 pub(super) fn is_type3_fallback(font: &Dict) -> bool {
     font.name(b"Subtype") == Some(b"Type3")
         && font.name(b"Name").is_some_and(|n| {
-            n == JAPANESE_FONT_NAME.as_bytes() || n == HEBREW_FONT_NAME.as_bytes() || n == LATIN_FONT_NAME.as_bytes() || n == b"PCThai"
+            n == JAPANESE_FONT_NAME.as_bytes()
+                || n == HEBREW_FONT_NAME.as_bytes()
+                || n == ARABIC_FONT_NAME.as_bytes()
+                || n == LATIN_FONT_NAME.as_bytes()
+                || n == b"PCThai"
         })
 }
 
-/// The generated font's `/Name` and its resource prefix: the bundled Latin face, Hebrew, or the
-/// Japanese ones.
+/// The generated font's `/Name` and its resource prefix: the bundled Latin face, Arabic, Hebrew,
+/// or the Japanese ones.
 fn fallback_names(face: &EmbeddedFace, hebrew: bool) -> (&'static str, &'static str) {
-    if hebrew {
+    if hebrew && face.has_script("Arab") {
+        (ARABIC_FONT_NAME, "PCAra")
+    } else if hebrew {
         (HEBREW_FONT_NAME, "PCHe")
     } else if face.family == "Inter" {
         (LATIN_FONT_NAME, "PCLat")
@@ -368,6 +377,14 @@ pub(crate) fn fallback_face<'a>(
 }
 
 /// This build has no Hebrew face to draw replacement text with.
+fn no_arabic_font() -> EditError {
+    EditError::Invalid(
+        "this text needs PdfCraft's Arabic fallback font (Noto Sans Arabic), which this build doesn't include \
+         (official releases do; to build it in, set CRAFT_FONTS_DIR to a craft-fonts checkout)"
+            .into(),
+    )
+}
+
 fn no_hebrew_font() -> EditError {
     EditError::Invalid(
         "this text needs PdfCraft's Hebrew fallback font (Noto Sans Hebrew), which this build doesn't include \
@@ -384,6 +401,13 @@ fn no_hebrew_font() -> EditError {
 pub(crate) fn type3_faces(text: &str, family: crate::added::Family, bold: bool) -> Result<(Vec<&'static EmbeddedFace>, bool), EditError> {
     let japanese = pdfcraft_fonts::document_japanese_fonts_for_style(family == crate::added::Family::Times, bold);
     let latin = pdfcraft_fonts::document_latin_fonts(bold);
+    if text.chars().any(crate::arabic::is_arabic) {
+        if text.chars().any(crate::arabic::is_arabic_mark) {
+            return Err(EditError::Invalid("Arabic vowel marks (tashkeel) can't be written into a PDF yet; type the text without them".into()));
+        }
+        let arabic = pdfcraft_fonts::document_arabic_font().ok_or_else(no_arabic_font)?;
+        return Ok((std::iter::once(arabic).chain(latin).chain(japanese).collect(), true));
+    }
     if !text.chars().any(crate::bidi::is_hebrew) {
         return Ok((japanese.into_iter().chain(latin).collect(), false));
     }
@@ -504,7 +528,8 @@ pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &Em
         charprocs.set(glyph_name.as_bytes().to_vec(), Object::Ref(proc_ref));
         differences.push(Object::name(&glyph_name));
         widths.push(Object::Real((glyph.width * 1000.0).round()));
-        cmap.push_str(&format!("<{:02X}> <{}>\n", glyph.code, unicode_hex(glyph.ch)));
+        let letters = crate::arabic::letters_of(glyph.ch).map_or_else(|| unicode_hex(glyph.ch), |s| s.chars().map(unicode_hex).collect());
+        cmap.push_str(&format!("<{:02X}> <{letters}>\n", glyph.code));
     }
     cmap.push_str("endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
     let mut cmap_dict = Dict::new();

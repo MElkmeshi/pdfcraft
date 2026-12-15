@@ -343,10 +343,10 @@ fn choose_rewrite_path(
     let registered_face = fonts.iter().any(|(name, _)| name.starts_with(b"PCFull"));
     // Hebrew is written back in drawing order by the single-style path. Styled regions do not
     // reorder right-to-left runs.
-    let hebrew = text.unwrap_or(&block.text).chars().any(crate::bidi::is_hebrew);
+    let hebrew = text.unwrap_or(&block.text).chars().any(crate::bidi::is_hebrew) || arabic_fallback(block, members, text);
     if hebrew && (!style.ranges.is_empty() || style.resource.is_some()) {
         return Err(EditError::Invalid(
-            "formatting part of right-to-left (Hebrew) text, or choosing a document font for it, isn't supported yet".into(),
+            "formatting part of right-to-left (Hebrew or Arabic) text, or choosing a document font for it, isn't supported yet".into(),
         ));
     }
     let upright = members.iter().all(|line| line.upright());
@@ -373,6 +373,15 @@ fn choose_rewrite_path(
             && !visual_indic
             && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
     })
+}
+
+/// Whether the paragraph's text is Arabic its own font can't draw: Arabic typed into a paragraph that
+/// had none, or into one whose Arabic this fallback drew before. Like Hebrew, it is written in
+/// drawing order with the bundled Arabic face, in the letter forms [`crate::arabic::shape`] picks.
+/// Arabic already set in a font of the document's own keeps that font's shaping.
+fn arabic_fallback(block: &TextBlock, members: &[&TextLine], text: Option<&str>) -> bool {
+    let typed = text.unwrap_or(&block.text).chars().any(crate::arabic::is_arabic);
+    typed && (!block.text.chars().any(crate::arabic::is_arabic) || members.iter().any(|l| l.font.trim_start_matches('/').starts_with("PCAra")))
 }
 
 /// The paragraph's text for writing back: explicit line breaks stay (#1443), and so does each typed
@@ -1146,7 +1155,9 @@ pub(crate) fn rewrite_block_from(
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
+    let arabic = arabic_fallback(&b, &members, text);
     let text = paragraph_text(text.unwrap_or(&b.text));
+    let text = if arabic { crate::arabic::shape(&text) } else { text };
     // The characters to show, for choosing fonts: the breaks are moves, not glyphs.
     let flat = text.replace('\n', " ");
     let o = &first.origin;
@@ -1157,11 +1168,11 @@ pub(crate) fn rewrite_block_from(
     let reuse = source.reuse;
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
     let visual_indic = source.metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
-    let hebrew = flat.chars().any(crate::bidi::is_hebrew);
+    let hebrew = flat.chars().any(crate::bidi::is_hebrew) || arabic;
     let mut source_advances: HashMap<char, Option<f64>> = source
         .metrics
         .as_ref()
-        .filter(|_| !reuse && upright && !hebrew && !visual_indic && style.family.is_none() && style.bold.is_none() && needs_type3(&flat))
+        .filter(|_| !reuse && upright && (arabic || !hebrew) && !visual_indic && style.family.is_none() && style.bold.is_none() && needs_type3(&flat))
         .map(|m| {
             let mut advances = HashMap::new();
             for ch in flat.chars() {
