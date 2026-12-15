@@ -70,7 +70,7 @@ impl TextLine {
 
     /// Whether it reads left to right along the page's x axis (most text; a page drawn
     /// turned a quarter, as landscape pages often are, isn't).
-    pub(crate) fn upright(&self) -> bool {
+    pub fn upright(&self) -> bool {
         let (x, y) = self.direction();
         (x - 1.0).abs() < 1e-3 && y.abs() < 1e-3
     }

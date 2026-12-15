@@ -104,6 +104,7 @@ mod split_view_render;
 mod stamps;
 mod status_layers;
 mod text_select;
+mod text_to_field;
 mod theme;
 mod trust_signer;
 mod ui;

@@ -6,9 +6,10 @@
 //! password, quadding, auto font size (`0 Tf`), combo boxes and list boxes (selection shown).
 //!
 //! The `/DA` font is used when the form's `/DR` defines it as a simple font that can encode the
-//! displayed text (using its own encoding and Differences), or as a composite font with a
-//! predefined Unicode CMap such as `UniJIS-UTF16-H`, as Japanese forms use. Otherwise (unsupported
-//! characters, other composite fonts, missing resources) Helvetica is used. Text the chosen font
+//! displayed text (using its own encoding and Differences), as a composite font with a
+//! predefined Unicode CMap such as `UniJIS-UTF16-H`, as Japanese forms use, or as an `Identity-H`
+//! composite font whose ToUnicode mapping and program hold every displayed character. Otherwise
+//! (unsupported characters, other composite fonts, missing resources) Helvetica is used. Text the chosen font
 //! can't hold (outside WinAnsi in Helvetica, or beyond U+FFFF in a UCS-2 CMap) is drawn as `?`, as
 //! Acrobat keeps a value its field font can't show: the value itself is stored as typed,
 //! [`field_appearance_drawn`] returns the first such character, and the caller marks the widget
@@ -303,7 +304,8 @@ pub fn parse_da(da: &str) -> Da {
 #[derive(Clone, Debug, PartialEq)]
 enum FontText {
     WinAnsi,
-    /// A reused simple font's encoding, including indirect dictionaries and Differences.
+    /// A reused simple font's encoding, including indirect dictionaries and Differences, or an
+    /// Identity-H composite font's ToUnicode mapping.
     Simple(Box<Metrics>),
     /// A composite font with a predefined Unicode CMap.
     Unicode(UnicodeCMap),
@@ -366,21 +368,42 @@ fn dr_font(doc: &Document, name: &str) -> Option<(Object, FontText)> {
     let dr = doc.resolve(af.get(b"DR")?);
     let fonts = doc.resolve(dr.as_dict()?.get(b"Font")?);
     let entry = fonts.as_dict()?.get(name.as_bytes())?.clone();
-    let font = doc.resolve(&entry);
+    let text = font_text(doc, &entry)?;
+    Some((entry, text))
+}
+
+/// Whether a field whose `/DR` font is `font` (a font dictionary or a reference to one) draws
+/// `text` in that font, rather than in Helvetica standing in for it.
+pub fn field_font_draws(doc: &Document, font: &Object, text: &str) -> bool {
+    font_text(doc, font).is_some_and(|enc| enc.can_encode(text) && enc.first_unencodable(text).is_none())
+}
+
+/// How text is encoded for `entry`, when it is a font a field can draw with.
+fn font_text(doc: &Document, entry: &Object) -> Option<FontText> {
+    let font = doc.resolve(entry);
     let fd = font.as_dict()?;
     match fd.name(b"Subtype") {
         Some(b"Type1" | b"TrueType" | b"MMType1") => {}
         // Japanese, Chinese and Korean forms: a CID font addressed by Unicode (a non-embedded
-        // `/HeiseiMin-W3` with `/UniJIS-UCS2-H`, say). Embedded CMap streams and Identity-H need
-        // the font's own mapping, so those still fall back to Helvetica.
-        Some(b"Type0") => return Some((entry, FontText::Unicode(UnicodeCMap::from_name(fd.name(b"Encoding")?)?))),
+        // `/HeiseiMin-W3` with `/UniJIS-UCS2-H`, say).
+        Some(b"Type0") => {
+            let encoding = fd.name(b"Encoding")?;
+            if let Some(cmap) = UnicodeCMap::from_name(encoding) {
+                return Some(FontText::Unicode(cmap));
+            }
+            if encoding != b"Identity-H" {
+                return None;
+            }
+            let metrics = Metrics::from_dict(doc, fd);
+            return metrics.composite.then(|| FontText::Simple(Box::new(metrics)));
+        }
         _ => return None,
     }
     // Symbolic fonts (ZapfDingbats, Symbol) can't show WinAnsi text.
     if matches!(fd.name(b"BaseFont"), Some(b"ZapfDingbats" | b"Symbol")) {
         return None;
     }
-    Some((entry, FontText::Simple(Box::new(Metrics::from_dict(doc, fd)))))
+    Some(FontText::Simple(Box::new(Metrics::from_dict(doc, fd))))
 }
 
 /// A push button's caption, centered in a `width` × `height` box, in the font, size and color its

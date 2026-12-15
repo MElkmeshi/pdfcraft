@@ -32,6 +32,11 @@ pub(crate) enum PageMenuAction {
     AddText,
     AddImage,
     DeletePage(usize),
+    TextToField {
+        page: usize,
+        line: usize,
+        from_word: usize,
+    },
     ExportPdf,
     Find,
     DocProperties,
@@ -387,7 +392,36 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
         can_paste_comments: cx.rights.allowed && cx.can_paste_comments,
         has_annotations: !cx.info.annotations.is_empty(),
     };
-    show_rows(ui, default_rows(&perms, page, at, picture_under), pick);
+    let mut menu_rows = default_rows(&perms, page, at, picture_under);
+    if cx.tool == QuickTool::EditText
+        && can_modify
+        && view.session.comments.context_at.is_some()
+        && let Some((line, from_word)) = text_value_at(view, cx.doc, page, at)
+    {
+        let convert = PageMenuRow::Item {
+            label: tl!("Convert to Form Field").to_string(),
+            enabled: true,
+            pick: RowPick::Page(PageMenuAction::TextToField { page, line, from_word }),
+            chord_of: None,
+        };
+        menu_rows.splice(0..0, [convert, PageMenuRow::Separator]);
+    }
+    show_rows(ui, menu_rows, pick);
+}
+
+/// A page menu's place (page and point) and the printed value Convert to Form Field would take there.
+pub(crate) type TextFieldMenu = ((usize, [f64; 2]), Option<(usize, usize)>);
+
+/// The printed value at `at` on `page` that Convert to Form Field would take, read once for each place the menu opens.
+fn text_value_at(view: &mut DocView, doc: &pdfcraft_engine::Document, page: usize, at: [f64; 2]) -> Option<(usize, usize)> {
+    match view.session.text_field_menu {
+        Some((key, target)) if key == (page, at) => target,
+        _ => {
+            let target = doc.text_field_target(page, at);
+            view.session.text_field_menu = Some(((page, at), target));
+            target
+        }
+    }
 }
 
 /// Shows the page menu every pass. The menu opens itself on the opener's context trigger and keeps its own open
@@ -413,5 +447,8 @@ pub(crate) fn show(
     }
     let shown = menu.show(ui, |ui, _| rows(ui, view, cx, menu_for, &mut pick));
     pick.closed = shown.output.closed.is_some();
+    if pick.closed {
+        view.session.text_field_menu = None;
+    }
     pick
 }

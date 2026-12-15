@@ -67,6 +67,7 @@ mod stamp_preview;
 pub mod suggest_outline;
 #[cfg(test)]
 mod test_hooks;
+pub mod text_field;
 pub mod text_fonts;
 pub mod text_links;
 mod text_preview;

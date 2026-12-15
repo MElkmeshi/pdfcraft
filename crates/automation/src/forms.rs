@@ -501,6 +501,37 @@ impl Automation {
         Ok(out)
     }
 
+    /// Convert to form field: the value printed on a page (found by `value`, its words, or `at`, a
+    /// point on it in points from the top-left of the displayed page) becomes a text field.
+    pub(crate) fn text_to_field(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let doc = self.doc(a)?;
+        let at = a.get("at").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_f64).collect::<Vec<f64>>());
+        let (line, from_word) = match (a.opt_str("value")?, at) {
+            (Some(value), None) => doc.find_text_value(page, value).map_err(bad)?,
+            (None, Some(at)) if at.len() == 2 => {
+                let user = doc.info.pages[page].view_to_user(at[0] as f32, at[1] as f32);
+                doc.text_field_target(page, [user[0] as f64, user[1] as f64]).ok_or_else(|| bad("there is no printed value at that point"))?
+            }
+            _ => return Err(bad("give either value (the printed words) or at ([x, y] from the top-left of the page)")),
+        };
+        let name = a.opt_str("name")?.map(str::to_owned);
+        let plan = doc.text_field_plan(page, line, from_word, name.as_deref()).map_err(bad)?;
+        let before: Vec<String> = doc.form.iter().map(|f| f.name.clone()).collect();
+        let mut out = self.apply(a, Edit::TextToField { page, line, from_word, name })?;
+        let doc = self.doc(a)?;
+        out["field"] = json!(doc.form.iter().map(|f| &f.name).find(|n| !before.contains(n)));
+        out["value"] = json!(plan.value);
+        out["label"] = json!(plan.label);
+        out["font"] = json!(if plan.keeps_font() { plan.base_font.clone() } else { "Helvetica".to_string() });
+        out["font_kept"] = json!(plan.keeps_font());
+        out["size"] = json!(plan.size);
+        if !plan.keeps_font() {
+            out["warning"] = json!(format!("a form field can't draw with the text's font ({}), so the field uses Helvetica", plan.base_font));
+        }
+        Ok(out)
+    }
+
     /// A table of text fields: `rect` (points from the top-left of the displayed page) divided
     /// into rows and columns, one field per cell, as one undo step.
     pub(crate) fn form_add_field_table(&mut self, a: &Args) -> Result<Value> {

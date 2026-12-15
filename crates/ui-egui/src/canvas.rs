@@ -429,6 +429,7 @@ pub struct PageSession {
     pub(crate) menu_for: Option<(usize, Owner)>,
     /// A right-click of this pass that a page control kept for itself (a picture's crop): the page's menu stays shut.
     pub(crate) context_held: bool,
+    pub(crate) text_field_menu: Option<page_menu::TextFieldMenu>,
 }
 
 impl PageSession {
@@ -495,6 +496,7 @@ impl PageSession {
             stamp_press: None,
             menu_for: None,
             context_held: false,
+            text_field_menu: None,
         }
     }
 }
@@ -2407,6 +2409,9 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         }
         Some(PageMenuAction::AddImage) => {
             app.add_image_dialog();
+        }
+        Some(PageMenuAction::TextToField { page, line, from_word }) => {
+            app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::TextToField { page, line, from_word, name: None });
         }
         Some(PageMenuAction::DeletePage(page)) => {
             app.request_delete_pages(index, vec![page]);

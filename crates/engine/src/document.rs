@@ -384,6 +384,28 @@ impl Document {
     }
 
     /// Edit a PDF ▸ Edit text: the paragraphs on `page` (0-based).
+    /// What converting words `from_word`… of text line `line` of `page` to a form field would make
+    /// ([`Edit::TextToField`]).
+    pub fn text_field_plan(
+        &self,
+        page: usize,
+        line: usize,
+        from_word: usize,
+        name: Option<&str>,
+    ) -> Result<crate::text_field::TextFieldPlan, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        crate::text_field::plan(&e.cos, page, line, from_word, name).map_err(|e| e.to_string())
+    }
+    /// The printed value a press at `at` (user space) on `page` would turn into a form field: its
+    /// text line and first word.
+    pub fn text_field_target(&self, page: usize, at: [f64; 2]) -> Option<(usize, usize)> {
+        crate::text_field::target_at(&self.editor.as_ref()?.cos, page, at)
+    }
+    /// The text line and first word of `value` printed on `page`, when exactly one run ends with it.
+    pub fn find_text_value(&self, page: usize, value: &str) -> Result<(usize, usize), String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        crate::text_field::find_value(&e.cos, page, value)
+    }
     pub fn text_blocks(&self, page: usize) -> Vec<pdfcraft_edit::TextBlock> {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
     }

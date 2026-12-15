@@ -617,6 +617,21 @@ pub fn tools() -> Vec<ToolDef> {
             &["doc", "page", "type", "rect"],
         )),
         t(
+            "text_to_field",
+            "Convert text to a form field",
+            "Turn a value printed on a page into a text field holding the same words, in the text's own font, size and colour when a field can draw with that font (Helvetica otherwise, with a warning), with no border or background, and remove the printed value: one undo step. A label printed in the same run before it (\"Reference: INV-42\") stays where it is. Find the value by value (its words, which must end a run of text and be printed once on the page) or by at ([x, y] in points from the top-left of the displayed page, on the value or its label). name defaults to the label (\"Customer name:\" gives customer_name; a label printed left of the value counts too), else the next free Text name. Returns field, value, label, font, font_kept and size. Turned text is refused.",
+        )
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "page": { "type": "integer", "minimum": 1 },
+                "value": { "type": "string", "description": "The printed value's words." },
+                "at": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "A point on the value, instead of value." },
+                "name": { "type": "string" },
+            }),
+            &["doc", "page"],
+        )),
+        t(
             "form_add_field_table",
             "Prepare form: add a table of text fields",
             "Divide rect into rows and columns of fields, one per cell, as one undo step. By default these are new text fields; source_field copies an existing text field or check box with its properties and value into independent fields. rect in points from the top-left of the displayed page [x0, y0, x1, y1]; rows 1-100 from the top; columns 1-50, or as many as names or widths list. Each column names its cells from its pattern in names: an N on its own after _ - / or : (price_N), # or {row} is the row number, {col} the column number, {seq} counts every cell along the rows, starting at first_row; with none of them the row number goes at the end. Rows count from first_row (default 1). Without names the columns are Table1_N, Table1_c2_N, … using the first free TableK. widths are relative (default equal); row_gap and column_gap are points between cells (default 0). Nothing is added if a cell would be under 4 points or a name would contain a period, repeat, or already exist; the error says which. Returns the fields' names. Undoable.",

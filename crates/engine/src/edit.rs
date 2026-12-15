@@ -351,6 +351,17 @@ pub enum Edit {
         kind: NewField,
         name: Option<String>,
     },
+    /// Convert to form field: words `from_word`… of text line `line` of `page` (from
+    /// `Document::text_lines`) become a text field over where they were printed, holding them, in
+    /// their font, size and colour when a field can draw with that font (Helvetica otherwise). The
+    /// printed value is removed; the words before it (a label) stay. Without `name`, the label
+    /// names the field, else the next free "Text" name.
+    TextToField {
+        page: usize,
+        line: usize,
+        from_word: usize,
+        name: Option<String>,
+    },
     /// Field Properties ▸ General / Options.
     SetFieldProps {
         name: String,

@@ -122,6 +122,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::RemoveMarks { .. }
         | Edit::RemoveBates
         | Edit::AddField { .. }
+        | Edit::TextToField { .. }
         | Edit::ApplyRedactions { .. }
         | Edit::AddText { .. }
         | Edit::AddImage { .. }
@@ -951,6 +952,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::SetFieldProps { name, props } => {
             pdfcraft_forms::set_props(doc, name, props)?;
+            invalidate_form_script_snapshot(cx);
+        }
+        Edit::TextToField { page, line, from_word, name } => {
+            crate::text_field::convert(doc, *page, *line, *from_word, name.as_deref(), |doc, edit| run_edit(doc, edit, cx))?;
             invalidate_form_script_snapshot(cx);
         }
         Edit::DuplicateField { name, pages } => {
