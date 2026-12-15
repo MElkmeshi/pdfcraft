@@ -103,6 +103,15 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
     faces
 }
 
+/// Arabic typed into a run whose font is a subset: the subset has the letter forms the page used,
+/// not the joined forms new words need, which it would show as empty boxes. The run then takes
+/// the interface family, whose last fallback is the bundled Arabic face the edit is saved in.
+fn retyped_subset_arabic(line: &pdfcraft_engine::TextLine, typed: &str) -> bool {
+    typed != line.text
+        && pdfcraft_engine::strip_subset_tag(&line.base_font) != line.base_font
+        && typed.chars().any(pdfcraft_fonts::shaped_text::is_arabic)
+}
+
 pub(super) fn editor_job(
     ctx: &egui::Context,
     ed: &LineEditor,
@@ -157,7 +166,8 @@ pub(super) fn editor_job(
             let mut font = editor_font(&look, (look.size as f32 * scale).clamp(1.0, 300.0));
             let original_face =
                 ed.look.family == ed.look0.family && !ed.family_chosen && ed.look.bold == ed.look0.bold && ed.look.italic == ed.look0.italic;
-            let source_face = faces.get(&line.font).filter(|_| original_face);
+            let typed = text.get(range.clone()).unwrap_or_default();
+            let source_face = faces.get(&line.font).filter(|_| original_face && !retyped_subset_arabic(line, typed));
             let embedded = source_face.is_some();
             if let Some(face) = source_face {
                 font.family = face.family();
@@ -204,6 +214,7 @@ pub(super) fn editor_galley(
 ) -> Arc<egui::Galley> {
     let mut job = editor_job(ctx, ed, faces, text, scale, width);
     let centered = job.halign == egui::Align::Center;
+    let right_to_left = matches!(unicode_bidi::get_base_direction(text), unicode_bidi::Direction::Rtl);
     job.halign = egui::Align::LEFT;
     let mut galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
     let Some((block, lines)) = &ed.source else { return galley };
@@ -258,6 +269,7 @@ pub(super) fn editor_galley(
             Some(pdfcraft_engine::TextAlign::Right) => free,
             Some(pdfcraft_engine::TextAlign::Left | pdfcraft_engine::TextAlign::Justify) => 0.0,
             None if centered => (width - row.size.x) / 2.0,
+            None if right_to_left => ((source_rect[2] - block.rect[0]) as f32 * scale - row.size.x).max(0.0),
             None => (source_rect[0] - block.rect[0]) as f32 * scale,
         };
         for glyph in &mut row.glyphs {

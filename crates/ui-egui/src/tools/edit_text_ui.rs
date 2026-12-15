@@ -1705,6 +1705,40 @@ mod tests {
         assert!(sizes.iter().all(|size| (size - 11.0).abs() < 0.05), "every word at the phrase's 11 pt: {sizes:?}");
     }
 
+    /// Arabic shortened in the editor stays at its row's right edge, where the edit is saved; it
+    /// was laid out from the row's left edge, as English is.
+    #[test]
+    fn shortened_arabic_stays_at_the_right_edge_of_its_row() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_from_text("Arabic", "Wireless headphones").unwrap();
+        app.open_bytes(&egui::Context::default(), "arabic.pdf", None, bytes.as_ref().clone()).unwrap();
+        let id = app.views[0].id;
+        let retyped = Edit::EditTextBlock { page: 0, block: 0, text: "سماعات لاسلكية".into(), style: Default::default() };
+        app.session.apply(id, retyped).unwrap();
+        let doc = app.session.get(id).unwrap();
+        let block = doc.text_blocks(0).remove(0);
+        assert_eq!(block.editor_text, "سماعات لاسلكية");
+        let (_, mut ed) = preview_app();
+        ed.text = "سماعات".into();
+        ed.original = block.editor_text.clone();
+        ed.look = look_of(&block);
+        ed.look0 = look_of(&block);
+        let width = (block.rect[2] - block.rect[0]) as f32;
+        ed.source = Some((block, doc.text_lines(0)));
+
+        let ctx = egui::Context::default();
+        let mut rows = Vec::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = editor_galley(ui.ctx(), &ed, &BTreeMap::new(), &ed.text, 1.0, width);
+            rows = galley.rows.iter().map(|r| (r.pos.x, r.pos.x + r.row.size.x)).collect();
+        })
+        .textures_delta
+        .clear();
+        let (left, right) = rows.first().copied().expect("one row");
+        assert!(left > width * 0.2, "the shorter word moved off the left edge: {rows:?} in {width}");
+        assert!((right - width).abs() < 2.0, "it ends at the row's right edge: {rows:?} in {width}");
+    }
+
     #[test]
     fn a_refused_paragraph_stays_open_with_its_text() {
         let (mut app, mut ed) = preview_app();
