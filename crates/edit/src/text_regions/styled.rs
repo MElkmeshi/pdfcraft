@@ -55,8 +55,9 @@ impl FontResolver<'_> {
         }) {
             return Ok(Some(name.clone()));
         }
-        if let Some(face) =
-            pdfcraft_fonts::embedding::matching_faces(&source.base_font).into_iter().find(|face| pdfcraft_fonts::embedding::covers(face.bytes, text))
+        if let Some(face) = pdfcraft_fonts::embedding::matching_faces(&source.base_font)
+            .into_iter()
+            .find(|face| pdfcraft_fonts::embedding::validate(face.bytes).is_ok() && pdfcraft_fonts::embedding::covers(face.bytes, text))
         {
             return self.embed_face(face.name(), face.bytes, face.family, "the full source font could not be loaded").map(Some);
         }
@@ -368,6 +369,89 @@ fn styled_run_end(items: &[StyledChar], start: usize) -> usize {
     end
 }
 
+/// A row's runs to draw one at a time, in typing order: each shares its style and font resource,
+/// and in a row with right-to-left text also its bidi level, so a run reads one way. There, letters
+/// of one right-to-left word stay in one run even where they took different fonts (some in the
+/// source subset, some not), so the word is shaped whole and joins. With each, its level.
+fn row_segments(row: &[StyledChar]) -> Vec<(std::ops::Range<usize>, u8)> {
+    let mut segments = Vec::new();
+    let text: String = row.iter().map(|c| c.0).collect();
+    if !text.chars().any(crate::bidi::is_rtl) {
+        let mut at = 0;
+        while at < row.len() {
+            let end = styled_run_end(row, at);
+            segments.push((at..end, 0));
+            at = end;
+        }
+        return segments;
+    }
+    let base = if crate::bidi::rtl_base(&text) { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
+    let bidi = unicode_bidi::ParagraphBidiInfo::new(&text, Some(base));
+    let by_byte = bidi.reordered_levels(0..text.len());
+    let levels: Vec<u8> = text.char_indices().map(|(i, _)| by_byte.get(i).map_or(base.number(), |l| l.number())).collect();
+    let joins = |a: &StyledChar, b: &StyledChar| {
+        let arabic_or_space = |c: char| crate::bidi::is_rtl(c) || c.is_whitespace();
+        a.2 == b.2 || (crate::bidi::is_rtl(a.0) || crate::bidi::is_rtl(b.0)) && arabic_or_space(a.0) && arabic_or_space(b.0)
+    };
+    let mut at = 0;
+    while at < row.len() {
+        let mut end = at + 1;
+        while end < row.len() && row[end].1 == row[at].1 && joins(&row[end - 1], &row[end]) && levels[end] == levels[at] {
+            end += 1;
+        }
+        segments.push((at..end, levels[at]));
+        at = end;
+    }
+    segments
+}
+
+/// The printed width of right-to-left text `piece` that is still part of source run `line` as it was
+/// printed: its share of the run's width, by characters. Its own font may not be able to measure
+/// it again (a subset that can't be shaped anew), and text nobody changed keeps its width, so an
+/// unchanged row isn't wrapped.
+fn printed_share(piece: &str, line: &TextLine) -> Option<f64> {
+    let piece = piece.trim();
+    if piece.is_empty() || !piece.chars().any(crate::bidi::is_rtl) || !line.upright() || !line.text.contains(piece) {
+        return None;
+    }
+    let total = line.text.chars().count().max(1) as f64;
+    Some((line.rect[2] - line.rect[0]) * piece.chars().count() as f64 / total)
+}
+
+/// The operators that printed source run `line` when `piece` is all of its right-to-left text and
+/// it was drawn by text-showing operators alone: such a run is drawn again from them, in its own
+/// glyphs and font, as its font may not be able to shape it anew (a subset).
+fn printed_run(piece: &str, line: &TextLine, ops: &[Op]) -> Option<Vec<Op>> {
+    if piece.trim().is_empty() || piece.trim() != line.text.trim() || !piece.chars().any(crate::bidi::is_rtl) || !line.upright() {
+        return None;
+    }
+    let shown: Vec<Op> = line.ops.iter().map(|i| ops.get(*i).cloned()).collect::<Option<_>>()?;
+    (!shown.is_empty() && shown.iter().all(|op| matches!(op.op.as_slice(), b"Tj" | b"TJ"))).then_some(shown)
+}
+
+/// The order to draw [`row_segments`] in, left to right: from the highest level down to the lowest
+/// odd one, each stretch of segments at that level or above is reversed (UAX #9, rule L2).
+fn visual_order(segments: &[(std::ops::Range<usize>, u8)]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..segments.len()).collect();
+    let highest = segments.iter().map(|s| s.1).max().unwrap_or(0);
+    let lowest_odd = segments.iter().map(|s| s.1).filter(|l| l % 2 == 1).min().unwrap_or(highest + 1);
+    for level in (lowest_odd..=highest).rev() {
+        let mut i = 0;
+        while i < order.len() {
+            if segments[order[i]].1 < level {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < order.len() && segments[order[i]].1 >= level {
+                i += 1;
+            }
+            order[start..i].reverse();
+        }
+    }
+    order
+}
+
 type StyledRows = Vec<Vec<StyledChar>>;
 type RowRanges = Vec<std::ops::Range<usize>>;
 /// Which rows a line break in the draft started, as against wrapping.
@@ -376,6 +460,7 @@ enum ShapedFont {
     Existing(Vec<(String, Vec<u8>)>),
     Program { bytes: Vec<u8>, family: String },
     ThaiOutlines,
+    ArabicOutlines,
 }
 struct ShapedText {
     run: pdfcraft_fonts::source_shaping::ShapedRun,
@@ -396,23 +481,26 @@ fn prepare_shaped_rows(
     rows: &[Vec<StyledChar>],
     kept: &[bool],
     advance: impl Fn(&StyledChar) -> f64,
+    reprinted: impl Fn(&StyledChar, &str) -> bool,
 ) -> Result<ShapedRows, EditError> {
     let mut runs = HashMap::new();
     let mut advances = HashMap::new();
     let mut char_advances = HashMap::new();
     for (row_index, row) in rows.iter().enumerate().filter(|(index, _)| !kept.get(*index).copied().unwrap_or(false)) {
-        let mut at = 0;
-        while let Some(item) = row.get(at) {
-            let end = styled_run_end(row, at);
+        for (range, _) in row_segments(row) {
+            let (at, end) = (range.start, range.end);
+            let Some(item) = row.get(at) else { continue };
             let segment = row.get(at..end).unwrap_or_default();
             let widths: Vec<f64> = segment.iter().map(&advance).collect();
             advances.insert((row_index, at), widths.iter().copied().sum());
             char_advances.insert((row_index, at), widths);
             let text: String = segment.iter().map(|character| character.0).collect();
+            if reprinted(item, &text) {
+                continue;
+            }
             if let Some(shaped) = shape_source(doc, fonts, thai, &item.2, &text)? {
                 runs.insert((row_index, at), shaped);
             }
-            at = end;
         }
     }
     Ok(ShapedRows { runs, advances, char_advances })
@@ -426,6 +514,7 @@ fn embed_shaped_resources(doc: &mut Document, fonts: &mut Dict, runs: &ShapedRun
         let glyphs = match &shaped.font {
             ShapedFont::Existing(codes) => codes.clone(),
             ShapedFont::ThaiOutlines => crate::added::thai_glyph_resources(doc, fonts, &shaped.run)?,
+            ShapedFont::ArabicOutlines => crate::added::arabic_glyph_resources(doc, fonts, &shaped.run)?,
             ShapedFont::Program { bytes, family } => {
                 let mappings: Vec<_> = shaped.run.glyphs.iter().map(|glyph| (glyph.text.clone(), glyph.id)).collect();
                 let resource = pdfcraft_fonts::embedding::embed_mapping(doc, fonts, bytes, family, &mappings).map_err(EditError::Invalid)?;
@@ -553,7 +642,10 @@ impl ShapedRunDrawing<'_> {
 fn validate_contextual_rows(rows: &[Vec<StyledChar>], kept: &[bool]) -> Result<(), EditError> {
     for (row, _) in rows.iter().zip(kept).filter(|(_, retained)| !**retained) {
         let text: String = row.iter().map(|character| character.0).collect();
+        let only_right_to_left =
+            text.chars().all(|c| crate::bidi::is_rtl(c) || !pdfcraft_fonts::source_shaping::required(c.encode_utf8(&mut [0; 4])));
         if pdfcraft_fonts::source_shaping::required(&text)
+            && !only_right_to_left
             && row.first().is_some_and(|first| row.iter().any(|character| character.1 != first.1 || character.2 != first.2))
         {
             return Err(EditError::Invalid(
@@ -1315,6 +1407,22 @@ fn shape_with_program(doc: &Document, font: &Dict, text: &str) -> Option<(Vec<u8
     Some((bytes, shaped))
 }
 
+/// Arabic the source can't shape (a subset with only the letters it drew, and no complete program
+/// of its face in the document), shaped with the bundled Arabic document face instead and drawn
+/// from its outlines, as Thai is (the face is a variable program, which isn't embedded), so typing
+/// new letters in such a paragraph works and keeps its runs' styles.
+fn shape_with_bundled_arabic(text: &str) -> Option<ShapedText> {
+    if !text.chars().any(crate::arabic::is_arabic) {
+        return None;
+    }
+    let face = pdfcraft_fonts::document_arabic_font()?;
+    if !pdfcraft_fonts::embedding::covers(face.bytes, text) {
+        return None;
+    }
+    let shaped = pdfcraft_fonts::source_shaping::shape(face.bytes, text).ok()?;
+    Some(ShapedText { run: shaped, font: ShapedFont::ArabicOutlines })
+}
+
 /// Shape in the source or an explicitly registered matching full face. Never use interface fonts.
 fn shape_source(doc: &Document, fonts: &Dict, thai: &ThaiShaping, name: &str, text: &str) -> Result<Option<ShapedText>, EditError> {
     if thai.outlined.contains(name) {
@@ -1355,6 +1463,9 @@ fn shape_source(doc: &Document, fonts: &Dict, thai: &ThaiShaping, name: &str, te
     }
     if let Some(error) = in_place {
         return Err(error);
+    }
+    if let Some(shaped) = shape_with_bundled_arabic(text) {
+        return Ok(Some(shaped));
     }
     let fallback = pdfcraft_fonts::document_thai_font()
         .filter(|_| text.chars().any(|c| matches!(u32::from(c), 0x0e00..=0x0e7f)))
@@ -2053,11 +2164,15 @@ pub(crate) fn rewrite_styled_block(
     };
     let measure = |items: &[(char, usize, String)]| -> Result<f64, EditError> {
         let mut width = 0.0;
-        let mut at = 0;
-        while let Some(item) = items.get(at) {
-            let end = styled_run_end(items, at);
+        for (range, _) in row_segments(items) {
+            let (at, end) = (range.start, range.end);
+            let Some(item) = items.get(at) else { continue };
             let segment = items.get(at..end).unwrap_or_default();
             let string: String = segment.iter().map(|v| v.0).collect();
+            if let Some(printed) = lines.get(item.1).and_then(|l| printed_share(&string, l)) {
+                width += printed;
+                continue;
+            }
             if let Some(shaped) = shape_source(doc, &fonts, &thai, &item.2, &string)? {
                 let shaped = &shaped.run;
                 let source = lines.get(item.1).unwrap_or(first);
@@ -2076,7 +2191,6 @@ pub(crate) fn rewrite_styled_block(
             } else {
                 width += segment.iter().map(&advance).sum::<f64>();
             }
-            at = end;
         }
         Ok(width)
     };
@@ -2111,7 +2225,8 @@ pub(crate) fn rewrite_styled_block(
     let at = if split { start } else { o.bt_op };
     validate_contextual_rows(&rows, &kept)?;
     let measured: Vec<_> = rows.iter().map(|row| measure(row)).collect::<Result<_, _>>()?;
-    let shaped = prepare_shaped_rows(doc, &fonts, &thai, &rows, &kept, advance)?;
+    let reprinted = |item: &StyledChar, text: &str| lines.get(item.1).and_then(|line| printed_run(text, line, &ops)).is_some();
+    let shaped = prepare_shaped_rows(doc, &fonts, &thai, &rows, &kept, advance, reprinted)?;
     let ShapedRows { runs: shaped_runs, advances: segment_advances, char_advances } = shaped;
     let glyph_resources = embed_shaped_resources(doc, &mut fonts, &shaped_runs)?;
     let n = pdfcraft_content::num;
@@ -2176,7 +2291,15 @@ pub(crate) fn rewrite_styled_block(
         let w = measured.get(row_index).copied().unwrap_or(0.0);
         // The row's own alignment, or the paragraph's.
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
-        let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
+        let row_text: String = row.iter().map(|c| c.0).collect();
+        let reads_rtl = crate::bidi::rtl_base(&row_text);
+        let align = asked.unwrap_or(if centered {
+            crate::added::Align::Center
+        } else if reads_rtl {
+            crate::added::Align::Right
+        } else {
+            crate::added::Align::Left
+        });
         let original_rect = block.rows.get(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
         let left = if style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
@@ -2186,13 +2309,15 @@ pub(crate) fn rewrite_styled_block(
                 crate::added::Align::Right => available - w,
                 _ => 0.0,
             };
-        let mut pos = 0;
-        while pos < row.len() {
+        let segments = row_segments(row);
+        for index in visual_order(&segments) {
+            let (range, level) = &segments[index];
+            let (pos, end) = (range.start, range.end);
             let Some(item) = row.get(pos) else { break };
             let source = lines.get(item.1).unwrap_or(first);
-            let end = styled_run_end(row, pos);
             let segment = row.get(pos..end).unwrap_or_default();
             let string: String = segment.iter().map(|c| c.0).collect();
+            let drawn: String = string.clone();
             let m = metrics.get(&item.2).ok_or_else(|| EditError::Invalid("the paragraph font is missing".into()))?;
             let mut state = source.origin.state.clone();
             state.font = Some((item.2.clone(), size_of(source, item.1)));
@@ -2219,7 +2344,16 @@ pub(crate) fn rewrite_styled_block(
             // drawn in: a `gs` has no inverse, so one run's ExtGState would stay for the next.
             block_ops.push(Op::new("q", vec![]));
             block_ops.extend(state.paint_ops(drawn_from, run_ctm));
-            if let Some(shaped) = shaped_runs.get(&(row_index, pos)) {
+            if let Some(shown) = printed_run(&string, source, &ops) {
+                let mut printed = state.clone();
+                printed.scale = source.origin.state.scale;
+                block_ops.push(Op::new("BT", vec![]));
+                block_ops.extend(printed.ops());
+                block_ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));
+                block_ops.extend(shown);
+                block_ops.push(Op::new("ET", vec![]));
+                segment_width = source.rect[2] - source.rect[0];
+            } else if let Some(shaped) = shaped_runs.get(&(row_index, pos)) {
                 let resources = glyph_resources.get(&(row_index, pos)).ok_or_else(|| EditError::Invalid("shaped font is missing".into()))?;
                 let drawing = ShapedRunDrawing {
                     doc,
@@ -2232,13 +2366,36 @@ pub(crate) fn rewrite_styled_block(
                     thai: string.chars().any(|c| matches!(u32::from(c), 0x0e00..=0x0e7f)),
                 };
                 segment_width = drawing.draw(&mut block_ops, &mut state)? * state.scale * source.origin.k;
+            } else if level % 2 == 1 && segment.len() > 1 {
+                let widths = char_advances.get(&(row_index, pos)).cloned().unwrap_or_default();
+                let mut right: f64 = widths.iter().sum();
+                for (k, character) in segment.iter().enumerate() {
+                    let advance = widths.get(k).copied().unwrap_or(0.0);
+                    right -= advance;
+                    let mut at = tm;
+                    let (sx, sy) = back.apply(right, 0.0);
+                    at[4] += sx;
+                    at[5] += sy;
+                    block_ops.push(Op::new("BT", vec![]));
+                    block_ops.extend(state.ops());
+                    block_ops.push(Op::new("Tm", at.iter().map(|v| n(*v)).collect()));
+                    block_ops.extend(source_show(
+                        m,
+                        &character.0.to_string(),
+                        size_of(source, item.1),
+                        spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m)),
+                        state.char_spacing,
+                        state.word_spacing,
+                    )?);
+                    block_ops.push(Op::new("ET", vec![]));
+                }
             } else {
                 block_ops.push(Op::new("BT", vec![]));
                 block_ops.extend(state.ops());
                 block_ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));
                 block_ops.extend(source_show(
                     m,
-                    &string,
+                    &drawn,
                     size_of(source, item.1),
                     spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m)),
                     state.char_spacing,
@@ -2268,7 +2425,6 @@ pub(crate) fn rewrite_styled_block(
             }
             block_ops.push(Op::new("Q", vec![]));
             x += segment_width;
-            pos = end;
         }
         baseline -= row_step(style, anchor.size, source_leading);
     }

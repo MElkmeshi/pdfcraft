@@ -122,11 +122,11 @@ pub(crate) fn shape(text: &str) -> String {
 }
 
 /// The letters a presentation form [`shape`] writes stands for, for a font's `/ToUnicode`; `None`
-/// for any other character. A ligature's letters are given in drawing order, alef before lam, as
-/// the glyphs around it are: readers put a right-to-left line back in typing order as a whole.
+/// for any other character. A ligature's letters are in typing order, lam before alef, as other
+/// writers map theirs.
 pub(crate) fn letters_of(form: char) -> Option<String> {
     if let Some((alef, _, _)) = LAM_ALEF.iter().find(|l| l.1 == form || l.2 == form) {
-        return Some([*alef, LAM].into_iter().collect());
+        return Some([LAM, *alef].into_iter().collect());
     }
     LETTERS
         .iter()
@@ -144,7 +144,7 @@ mod tests {
         let shaped = shape(typed);
         assert_eq!(shaped.chars().count(), typed.chars().count() - 1, "lam and alef become one ligature");
         assert!(!shaped.contains('م') && shaped.contains("25"));
-        let back: String = shaped.chars().map(|c| letters_of(c).map_or_else(|| c.to_string(), |l| l.chars().rev().collect())).collect();
+        let back: String = shaped.chars().map(|c| letters_of(c).unwrap_or_else(|| c.to_string())).collect();
         assert_eq!(back, typed);
         let m: Vec<char> = shape("مم").chars().collect();
         assert_ne!(m[0], m[1], "a joining letter changes shape from the start of a word to its end");

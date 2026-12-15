@@ -137,7 +137,10 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
     let lefts: Vec<_> = block.rows.iter().filter_map(|r| row_rect(r, lines).map(|r| r[0])).collect();
     if block.rows.len() > 1 {
         let left_span = lefts.iter().copied().fold(f64::NEG_INFINITY, f64::max) - lefts.iter().copied().fold(f64::INFINITY, f64::min);
+        let rights: Vec<_> = block.rows.iter().filter_map(|r| row_rect(r, lines).map(|r| r[2])).collect();
+        let right_span = rights.iter().copied().fold(f64::NEG_INFINITY, f64::max) - rights.iter().copied().fold(f64::INFINITY, f64::min);
         return left_span > size * 0.5
+            && right_span > size * 0.5
             && block.rows.iter().all(|row| row_rect(row, lines).is_some_and(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size));
     }
     lefts.first().is_some_and(|left| {
@@ -309,6 +312,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // or compressed text (`Tz`) can produce between genuinely separate rows, and the
                 // original 20% tolerance is what keeps those apart.
                 && ((prev.frame_origin().1 - line.frame_origin().1).abs() < prev.size.min(line.size) * 0.2
+                    || (right_to_left_pair(prev, line) && (prev.frame_origin().1 - prev.rise() - (line.frame_origin().1 - line.rise())).abs() < prev.size.min(line.size) * 0.2)
                     || (gap >= 0.0
                         && prev.size.min(line.size) < prev.size.max(line.size) * 0.9
                         && (prev.frame_origin().1 - line.frame_origin().1).abs() < prev.size.max(line.size) * 0.5))
@@ -465,13 +469,16 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         // The run placed before this one in the row, tracked rather than searched for: rows
         // don't share runs, so it is the last one this loop pushed.
         let mut prev_in_row: Option<&TextLine> = None;
+        let rtl = right_to_left_row(row, lines);
+        let row = &in_reading_order(row, lines, rtl);
         for &index in row {
             let Some(line) = lines.get(index) else { continue };
+            let gap = |prev: &TextLine| if rtl { prev.frame_rect()[0] - line.frame_rect()[2] } else { line.frame_rect()[0] - prev.frame_rect()[2] };
             // Some producers position separate words without encoding a space.
             if let Some(prev) = prev_in_row
                 && !row_text.ends_with(char::is_whitespace)
                 && !line.text.starts_with(char::is_whitespace)
-                && line.frame_rect()[0] - prev.frame_rect()[2] > line.size * 0.12
+                && gap(prev) > line.size * 0.12
             {
                 row_text.push(' ');
                 block.editor_text.push(' ');
@@ -510,6 +517,51 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         }
     }
     blocks
+}
+
+/// Two runs of right-to-left text. Shaped Arabic raises single glyphs with the text rise where its
+/// font positions them (marks, a final yeh), and a run that starts with one reads that rise as its
+/// baseline: such runs are on one row when their baselines without the rise are.
+fn right_to_left_pair(a: &TextLine, b: &TextLine) -> bool {
+    [a, b].iter().any(|l| l.text.chars().any(crate::bidi::is_rtl))
+}
+
+/// Whether `row` reads right to left: its text, run by run, is mostly right-to-left letters.
+fn right_to_left_row(row: &[usize], lines: &[TextLine]) -> bool {
+    row.len() > 1 && crate::bidi::rtl_base(&row.iter().filter_map(|i| lines.get(*i)).map(|l| l.text.as_str()).collect::<String>())
+}
+
+/// `row`'s runs in reading order. A writer may draw a right-to-left row's runs (a label, its
+/// colon, the value after it) from left to right, each in typing order: read in drawing order, the
+/// row's text came out with the value before its label, and an edit wrote it back that way. A
+/// number or Latin word drawn as several runs ("250", ".", "00") still reads left to right.
+fn in_reading_order(row: &[usize], lines: &[TextLine], rtl: bool) -> Vec<usize> {
+    let mut ordered = row.to_vec();
+    if !rtl {
+        return ordered;
+    }
+    let x = |i: &usize| lines.get(*i).map_or(0.0, |l| l.frame_rect()[0]);
+    ordered.sort_by(|a, b| x(b).total_cmp(&x(a)));
+    let text = |i: &usize| lines.get(*i).map_or("", |l| l.text.as_str());
+    let right_to_left = |i: &usize| text(i).chars().any(crate::bidi::is_rtl);
+    let left_to_right = |i: &usize| text(i).chars().any(|c| c.is_alphanumeric() && !crate::bidi::is_rtl(c));
+    let mut at = 0;
+    while at < ordered.len() {
+        if right_to_left(&ordered[at]) {
+            at += 1;
+            continue;
+        }
+        let mut end = at;
+        while end < ordered.len() && !right_to_left(&ordered[end]) {
+            end += 1;
+        }
+        let run = &mut ordered[at..end];
+        if let (Some(first), Some(last)) = (run.iter().position(left_to_right), run.iter().rposition(left_to_right)) {
+            run[first..=last].reverse();
+        }
+        at = end;
+    }
+    ordered
 }
 
 /// The text a width change should reflow. A `/PCSoft` line is a wrap and rejoins. A `/PCHard`

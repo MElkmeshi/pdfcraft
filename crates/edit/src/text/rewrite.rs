@@ -375,13 +375,18 @@ fn choose_rewrite_path(
     })
 }
 
-/// Whether the paragraph's text is Arabic its own font can't draw: Arabic typed into a paragraph that
-/// had none, or into one whose Arabic this fallback drew before. Like Hebrew, it is written in
-/// drawing order with the bundled Arabic face, in the letter forms [`crate::arabic::shape`] picks.
-/// Arabic already set in a font of the document's own keeps that font's shaping.
+/// Whether the paragraph's text is Arabic typed into a paragraph that had none, or that only has
+/// Arabic this route wrote before (its `PCAra` fonts, one glyph per letter form). Like Hebrew, it is
+/// written in drawing order with the bundled Arabic face, in the letter forms
+/// [`crate::arabic::shape`] picks. A paragraph with Arabic of its own keeps its runs: each is shaped
+/// in its own font, or with the bundled face where that font can't shape it.
 fn arabic_fallback(block: &TextBlock, members: &[&TextLine], text: Option<&str>) -> bool {
-    let typed = text.unwrap_or(&block.text).chars().any(crate::arabic::is_arabic);
-    typed && (!block.text.chars().any(crate::arabic::is_arabic) || members.iter().any(|l| l.font.trim_start_matches('/').starts_with("PCAra")))
+    let ours = |l: &&TextLine| {
+        let font = l.font.trim_start_matches('/');
+        font.starts_with("PCAra") && !font.starts_with("PCArabic")
+    };
+    let own_arabic = members.iter().any(|l| !ours(l) && l.text.chars().any(crate::arabic::is_arabic));
+    text.unwrap_or(&block.text).chars().any(crate::arabic::is_arabic) && !own_arabic
 }
 
 /// The paragraph's text for writing back: explicit line breaks stay (#1443), and so does each typed

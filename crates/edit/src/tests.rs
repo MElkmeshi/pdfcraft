@@ -9065,6 +9065,16 @@ fn arabic_typed_into_a_latin_paragraph_is_drawn_and_reads_back_as_typed() {
     }
 }
 
+/// A right-to-left row drawn as separate runs from left to right (a label, then the value to its
+/// left, as browsers write a label and value in two styles) reads from its right end: the label,
+/// then the value. Read in drawing order, the value came first and an edit wrote the row backwards.
+#[test]
+fn right_to_left_runs_drawn_from_the_left_read_from_the_right() {
+    let doc = hebrew_page("BT /F1 12 Tf 200 700 Td (HDGF) Tj ET BT /F1 12 Tf 230 700 Td (EDCBA) Tj ET");
+    let blocks: Vec<String> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.editor_text).collect();
+    assert_eq!(blocks, ["בדיוק שלום"]);
+}
+
 /// The report: Edit text showed "בדיוק" (exactly) reversed, because the line was read in the
 /// order the page draws it.
 #[test]

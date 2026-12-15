@@ -902,7 +902,14 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                                 .text_left
                                 .checked_sub(t.len())
                                 .ok_or_else(|| EditError::Invalid("the page's text is too large to read".into()))?;
-                            text.push_str(t);
+                            // One glyph for several right-to-left letters (a lam-alef ligature) maps
+                            // to them in typing order, among glyphs drawn in visual order: they go
+                            // in visual order too, so the line reads back as typed once reversed.
+                            if t.chars().nth(1).is_some() && t.chars().all(crate::bidi::is_rtl) {
+                                text.push_str(&crate::bidi::to_visual(t));
+                            } else {
+                                text.push_str(t);
+                            }
                         }
                         None => decodable = false,
                     }
