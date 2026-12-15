@@ -364,6 +364,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("edit.text", "Add text", None, None, Modification, "type"),
     c("edit.edit_text", "Edit text & images", None, None, Modification, "text-cursor-input"),
     c("edit.link", "Add or edit links", None, None, Modification, "link"),
+    c("edit.text_to_field", "Convert to form field", None, None, Modification, "text-cursor-input"),
     c("edit.attach", "Attach a file…", EDIT, None, Modification, "paperclip"),
     c("edit.links_from_urls", "Create links from URLs", None, None, Modification, "link"),
     c("edit.remove_links", "Remove all links", None, None, Modification, "trash-2"),

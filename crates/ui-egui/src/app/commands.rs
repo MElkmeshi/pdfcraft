@@ -131,6 +131,33 @@ impl PdfCraftApp {
         (self.active.and_then(|i| self.views.get(i)).map(|v| v.id), self.combine_showing())
     }
 
+    /// Convert to form field: the printed value the text cursor of the paragraph open for typing is in becomes a
+    /// form field. Without an open paragraph, Edit text comes up and says what to click.
+    pub(crate) fn text_to_field_at_caret(&mut self) {
+        let Some(i) = self.active else { return };
+        self.quick_tool = QuickTool::EditText;
+        let Some(ed) = self.views[i].session.line_editor.as_ref() else {
+            self.notify_tr("Click inside a printed value, then choose Convert to form field");
+            return;
+        };
+        let Some(doc) = self.session.get(self.views[i].id) else { return };
+        let unchanged = doc.text_blocks(ed.page).get(ed.block).is_some_and(|b| b.editor_text == ed.text);
+        if !unchanged {
+            self.notify_tr("Finish typing in this text first: click outside it, then put the cursor in the value again");
+            return;
+        }
+        let caret = ed.selection.map_or(0, |s| s.caret);
+        let byte = ed.text.char_indices().nth(caret).map_or(ed.text.len(), |(b, _)| b);
+        let (page, block) = (ed.page, ed.block);
+        let Some((line, from_word)) = doc.text_field_target_at_caret(page, block, byte) else {
+            self.notify_tr("There is no printed value at the cursor to turn into a field");
+            return;
+        };
+        let session = &mut self.views[i].session;
+        session.line_editor = None;
+        session.pending_edit = Some(pdfcraft_engine::Edit::TextToField { page, line, from_word, name: None });
+    }
+
     /// Back to the Select tool from an editing tool. A paragraph still open in the editor is
     /// applied, as clicking away from it does; left open, its page would keep showing the
     /// paragraph's text removed with no editor over it.

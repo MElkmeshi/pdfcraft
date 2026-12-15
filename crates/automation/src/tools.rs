@@ -621,6 +621,7 @@ pub fn tools() -> Vec<ToolDef> {
             "Convert text to a form field",
             "Turn a value printed on a page into a text field holding the same words, in the text's own font, size and colour when a field can draw with that font (Helvetica otherwise, with a warning), with no border or background, and remove the printed value: one undo step. A label printed in the same run before it (\"Reference: INV-42\") stays where it is. Find the value by value (its words, which must end a run of text and be printed once on the page) or by at ([x, y] in points from the top-left of the displayed page, on the value or its label). name defaults to the label (\"Customer name:\" gives customer_name; a label printed left of the value counts too), else the next free Text name. Returns field, value, label, font, font_kept and size. Turned text is refused.",
         )
+        .cmd("edit.text_to_field")
         .with(schema(
             json!({
                 "doc": doc(),

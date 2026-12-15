@@ -48,12 +48,35 @@ pub fn target_at(doc: &Document, page: usize, at: [f64; 2]) -> Option<(usize, us
         Some(boxes) => boxes.iter().position(|r| at[0] <= r[2] + 1.0).unwrap_or(words.len() - 1),
         None => words.len() - 1,
     };
-    let from = match words.iter().take(pressed + 1).rposition(|w| w.ends_with(':')) {
-        Some(colon) if colon + 1 < words.len() => colon + 1,
-        Some(_) => return None,
-        None => 0,
-    };
-    Some((index, from))
+    value_start(&words, pressed).map(|from| (index, from))
+}
+
+/// The value the text cursor at byte `caret` of paragraph `block`'s editor text (`TextBlock::editor_text`) on
+/// `page` is in: its text line and first word, as [`target_at`] reads a press there.
+pub fn target_at_caret(doc: &Document, page: usize, block: usize, caret: usize) -> Option<(usize, usize)> {
+    let blocks = pdfcraft_edit::text_blocks(doc, page).ok()?;
+    let b = blocks.get(block)?;
+    let (range, line) = b.spans.iter().find(|(r, _)| r.start <= caret && caret <= r.end)?;
+    let lines = pdfcraft_edit::text_lines(doc, page).ok()?;
+    let l = lines.get(*line)?;
+    if !l.upright() {
+        return None;
+    }
+    let words = words(l);
+    let before = b.editor_text.get(range.start..caret.min(range.end))?;
+    let started = before.split_whitespace().count();
+    let pressed = if before.ends_with(char::is_whitespace) || started == 0 { started } else { started - 1 };
+    value_start(&words, pressed.min(words.len().checked_sub(1)?)).map(|from| (*line, from))
+}
+
+/// Where the value starts when word `pressed` of `words` is chosen: after the last label (a word ending in a colon)
+/// up to it, or at the first word when there is none; `None` when the label ends the run.
+fn value_start(words: &[&str], pressed: usize) -> Option<usize> {
+    match words.iter().take(pressed + 1).rposition(|w| w.ends_with(':')) {
+        Some(colon) if colon + 1 < words.len() => Some(colon + 1),
+        Some(_) => None,
+        None => Some(0),
+    }
 }
 
 /// The text line and first word of `value` on `page`: a run whose words end with exactly those
@@ -273,6 +296,19 @@ mod tests {
         assert_eq!(text, ["Reference:"], "the label stays printed and the value is gone");
         let widget = field.widgets[0].rect;
         assert!(widget[0] > printed[0] && widget[2] >= printed[2], "the field covers where the value was, not the label");
+    }
+
+    #[test]
+    fn the_cursor_anywhere_in_a_labelled_value_takes_the_words_after_the_label() {
+        let mut s = Session::new();
+        let id = s.open("label.pdf", None, Arc::new(pdf("BT /F1 12 Tf 20 250 Td (Reference: INV-42) Tj ET")), None).unwrap();
+        let doc = s.get(id).unwrap();
+        let text = doc.text_blocks(0)[0].editor_text.clone();
+        let in_value = text.find("INV").unwrap() + 2;
+        let in_label = 3;
+        let (line, from) = doc.text_field_target_at_caret(0, 0, in_value).unwrap();
+        assert_eq!(doc.text_lines(0)[line].text.split_whitespace().nth(from), Some("INV-42"));
+        assert_eq!(doc.text_field_target_at_caret(0, 0, in_label), Some((line, from)), "the label's own words lead to its value");
     }
 
     #[test]

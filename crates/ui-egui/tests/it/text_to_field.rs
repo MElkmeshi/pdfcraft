@@ -64,6 +64,32 @@ fn convert_to_form_field_from_an_open_paragraph() {
 }
 
 #[test]
+fn convert_to_form_field_from_the_edit_panel_takes_the_value_at_the_cursor() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::new(&cc.egui_ctx);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "invoice.pdf", None, fixture()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    h.state_mut().execute(&egui::Context::default(), "edit.edit_text");
+    h.run_steps(4);
+    let at = {
+        let app = h.state();
+        let info = &app.session.get(app.views[0].id).unwrap().info.pages[0];
+        let v = info.user_to_view(170.0, 254.0);
+        app.views[0].page_xform(0).unwrap().norm_to_screen(v[0] / info.width, v[1] / info.height)
+    };
+    click(&mut h, at, PointerButton::Primary);
+    h.get_by_label("Convert to form field").click();
+    h.run_steps(4);
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    assert!(doc.form.iter().any(|f| f.name == "customer_name"));
+}
+
+#[test]
 fn convert_to_form_field_turns_the_printed_value_into_a_field_in_its_font() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);

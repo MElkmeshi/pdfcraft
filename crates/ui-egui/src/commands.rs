@@ -765,6 +765,7 @@ impl PdfCraftApp {
     fn run_edit_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
         match id {
             "edit.attach" => self.attach_file_dialog(),
+            "edit.text_to_field" => self.text_to_field_at_caret(),
             "edit.undo" => self.undo(ctx),
             "edit.redo" => self.redo(ctx),
             "edit.find" => {

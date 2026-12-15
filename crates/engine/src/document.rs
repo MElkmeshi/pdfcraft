@@ -401,6 +401,11 @@ impl Document {
     pub fn text_field_target(&self, page: usize, at: [f64; 2]) -> Option<(usize, usize)> {
         crate::text_field::target_at(&self.editor.as_ref()?.cos, page, at)
     }
+    /// The printed value the text cursor at byte `caret` of paragraph `block`'s editor text is in: its text line
+    /// and first word.
+    pub fn text_field_target_at_caret(&self, page: usize, block: usize, caret: usize) -> Option<(usize, usize)> {
+        crate::text_field::target_at_caret(&self.editor.as_ref()?.cos, page, block, caret)
+    }
     /// The text line and first word of `value` printed on `page`, when exactly one run ends with it.
     pub fn find_text_value(&self, page: usize, value: &str) -> Result<(usize, usize), String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
