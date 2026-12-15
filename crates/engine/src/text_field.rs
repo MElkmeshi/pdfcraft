@@ -115,6 +115,7 @@ pub fn plan(doc: &Document, page: usize, line: usize, from_word: usize, name: Op
         let boxes = word_boxes(l, &words).ok_or_else(|| invalid("the value's words can't be told apart from the label's in this text"))?;
         boxes[from_word..].iter().copied().reduce(union).unwrap_or(l.rect)
     };
+    let rect = [rect[0], rect[1], room_right(doc, page, &lines, line, rect), rect[3]];
     let value = words[from_word..].join(" ");
     let label = words[..from_word].join(" ");
     let font_resource = l.font.trim_start_matches('/').to_string();
@@ -135,6 +136,22 @@ pub fn plan(doc: &Document, page: usize, line: usize, from_word: usize, name: Op
         base_font: l.base_font.clone(),
         font,
     })
+}
+
+/// How far right the value at `rect` on text line `line` can grow when a longer value is typed: up to the next text
+/// beside it on that line, or else the page's right margin, taken as wide as the line's left margin; never narrower
+/// than the printed value.
+fn room_right(doc: &Document, page: usize, lines: &[TextLine], line: usize, rect: [f64; 4]) -> f64 {
+    let crop = pdfcraft_organize::page_boxes(doc).ok().and_then(|b| b.get(page).map(|b| b[1]));
+    let Some(crop) = crop else { return rect[2] };
+    let margin = (rect[0].min(lines[line].rect[0]) - crop[0]).max(18.0);
+    let beside = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, o)| *i != line && o.rect[1] < rect[3] && o.rect[3] > rect[1] && o.rect[0] >= rect[2])
+        .map(|(_, o)| o.rect[0] - 6.0)
+        .fold(crop[2] - margin, f64::min);
+    beside.max(rect[2])
 }
 
 /// [`Edit::TextToField`]: take the value out of the printed line, then add the field over where it
@@ -309,6 +326,29 @@ mod tests {
         let (line, from) = doc.text_field_target_at_caret(0, 0, in_value).unwrap();
         assert_eq!(doc.text_lines(0)[line].text.split_whitespace().nth(from), Some("INV-42"));
         assert_eq!(doc.text_field_target_at_caret(0, 0, in_label), Some((line, from)), "the label's own words lead to its value");
+    }
+
+    #[test]
+    fn a_field_has_room_to_the_right_for_a_longer_value_but_stops_before_text_beside_it() {
+        let mut s = Session::new();
+        let id = s
+            .open(
+                "room.pdf",
+                None,
+                Arc::new(pdf("BT /F1 12 Tf 20 250 Td (Name: Al) Tj ET BT /F1 12 Tf 20 200 Td (City: Rome) Tj 200 0 Td (Zip: 1) Tj ET")),
+                None,
+            )
+            .unwrap();
+        let doc = s.get(id).unwrap();
+        let find = |v: &str| doc.find_text_value(0, v).unwrap();
+        let (l, w) = find("Al");
+        let alone = doc.text_field_plan(0, l, w, None).unwrap();
+        let printed = doc.text_lines(0)[l].rect;
+        assert!(alone.rect[2] > printed[2] + 100.0, "room to type a longer name: {:?}", alone.rect);
+        let (l, w) = find("Rome");
+        let city = doc.text_field_plan(0, l, w, None).unwrap();
+        let zip = doc.text_lines(0).iter().find(|t| t.text.starts_with("Zip")).unwrap().rect;
+        assert!(city.rect[2] < zip[0], "stops before the next label: {:?} {:?}", city.rect, zip);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
 
-use crate::{GlyphError, GlyphOutline, ShapedCluster, ShapedScript, latin_has, literal, shape_latin, shape_thai, shaped_glyph};
+use crate::{GlyphError, GlyphOutline, ShapedCluster, ShapedScript, arabic_has, latin_has, literal, shape_latin, shape_thai, shaped_glyph};
 
 /// Most glyphs in one Type 3 font: its codes are single bytes, 1–240. Text gets one such font per
 /// 240 distinct clusters it needs.
@@ -37,11 +37,16 @@ pub fn thai_message(e: GlyphError, text: &str) -> String {
     }
 }
 
-/// Whether a generated appearance draws `c` from the bundled Inter face rather than the standard
-/// font: a Latin, Greek or Cyrillic character WinAnsiEncoding lacks (`Γ`, `ř`, `ж`) that the face
-/// has. Line breaks and Thai never are.
+/// Whether a generated appearance draws `c` from a bundled face rather than the standard font: a
+/// Latin, Greek or Cyrillic character WinAnsiEncoding lacks (`Γ`, `ř`, `ж`) that the Inter face
+/// has, or an Arabic letter the Arabic face has. Line breaks and Thai never are.
 pub fn latin_fallback(c: char) -> bool {
-    !matches!(c, '\n' | '\r') && !is_thai(c) && !crate::win_ansi_encodable(c) && latin_has(c)
+    !matches!(c, '\n' | '\r') && !is_thai(c) && !crate::win_ansi_encodable(c) && (latin_has(c) || (is_arabic(c) && arabic_has(c)))
+}
+
+/// The Arabic blocks: Arabic, Arabic Supplement, Arabic Extended-A and the presentation forms.
+pub fn is_arabic(c: char) -> bool {
+    matches!(u32::from(c), 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
 }
 
 /// Why the bundled Inter face can't draw `text`, for a message an agent or user can act on.
@@ -54,18 +59,23 @@ pub fn latin_message(e: GlyphError, text: &str) -> String {
 
 /// `line` split as a generated appearance draws it, in typing order: with `thai`, its Thai runs
 /// shaped with the Thai face; with `latin`, its runs of [`latin_fallback`] characters shaped with
-/// the bundled Inter face; and the text between them, left to the standard font. An error when a
-/// run can't be shaped (no Thai face, a missing character).
+/// the bundled Inter face, or the Arabic face for Arabic; and the text between them, left to the
+/// standard font. A line with Arabic reads right to left: its runs come in reverse, each Arabic run
+/// shaped right to left and the others (spaces, Latin digits) kept as typed. An error when a run
+/// can't be shaped (no Thai face, a missing character).
 pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>, GlyphError> {
     #[derive(Clone, Copy, PartialEq)]
     enum Run {
         Thai,
+        Arabic,
         Latin,
         Standard,
     }
     let kind = |c: char| {
         if thai && is_thai(c) {
             Run::Thai
+        } else if latin && is_arabic(c) && latin_fallback(c) {
+            Run::Arabic
         } else if latin && latin_fallback(c) {
             Run::Latin
         } else {
@@ -97,9 +107,24 @@ pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>
             _ => runs.push((k, c.to_string())),
         }
     }
+    if runs.iter().any(|(run, _)| *run == Run::Arabic) {
+        runs = runs
+            .into_iter()
+            .flat_map(|(run, s)| {
+                if run != Run::Standard {
+                    return vec![(run, s)];
+                }
+                let inner = s.trim();
+                let (start, end) = (s.len() - s.trim_start().len(), s.trim_end().len());
+                [&s[..start], inner, &s[end.max(start)..]].into_iter().filter(|p| !p.is_empty()).map(|p| (run, p.to_string())).collect()
+            })
+            .collect();
+        runs.reverse();
+    }
     runs.into_iter()
         .map(|(run, s)| match run {
             Run::Thai => shape_thai(&s).map(Piece::Shaped),
+            Run::Arabic => crate::shape_arabic(&s, true).map(Piece::Shaped),
             Run::Latin => shape_latin(&s).map(Piece::Shaped),
             Run::Standard => Ok(Piece::Latin(s)),
         })
@@ -648,5 +673,22 @@ mod tests {
         let text: String = clusters([pieces.as_slice()]).map(|c| c.text.as_str()).collect();
         assert_eq!(text, "ชื่อบุญฤทธิ์");
         assert!(thai_width("น้ำ", 10.0, |_, _| 0.0) > 0.0);
+    }
+
+    #[test]
+    fn an_arabic_line_reads_right_to_left_with_its_digits_kept_as_typed() {
+        if crate::document_arabic_font().is_none() {
+            return;
+        }
+        let pieces = fallback_pieces("محمد 25", false, true).unwrap();
+        let kinds: Vec<String> = pieces
+            .iter()
+            .map(|p| match p {
+                Piece::Latin(s) => s.clone(),
+                Piece::Shaped(c) => c.iter().map(|c| c.text.as_str()).collect::<String>().chars().rev().collect(),
+            })
+            .collect();
+        assert_eq!(kinds, ["25", " ", "محمد"], "the digits are drawn first (left), the name last (right)");
+        assert!(latin_fallback('م'));
     }
 }
