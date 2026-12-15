@@ -2411,6 +2411,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
             app.add_image_dialog();
         }
         Some(PageMenuAction::TextToField { page, line, from_word }) => {
+            app.views[index].session.text_field_menu = None;
             app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::TextToField { page, line, from_word, name: None });
         }
         Some(PageMenuAction::DeletePage(page)) => {

@@ -395,8 +395,7 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
     let mut menu_rows = default_rows(&perms, page, at, picture_under);
     if cx.tool == QuickTool::EditText
         && can_modify
-        && view.session.comments.context_at.is_some()
-        && let Some((line, from_word)) = text_value_at(view, cx.doc, page, at)
+        && let Some((_, Some((page, line, from_word)))) = view.session.text_field_menu
     {
         let convert = PageMenuRow::Item {
             label: tl!("Convert to Form Field").to_string(),
@@ -409,19 +408,16 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
     show_rows(ui, menu_rows, pick);
 }
 
-/// A page menu's place (page and point) and the printed value Convert to Form Field would take there.
-pub(crate) type TextFieldMenu = ((usize, [f64; 2]), Option<(usize, usize)>);
+/// The screen point a page menu opened at, and the printed value there Convert to Form Field would take (page, text
+/// line and first word).
+pub(crate) type TextFieldMenu = (egui::Pos2, Option<(usize, usize, usize)>);
 
-/// The printed value at `at` on `page` that Convert to Form Field would take, read once for each place the menu opens.
-fn text_value_at(view: &mut DocView, doc: &pdfcraft_engine::Document, page: usize, at: [f64; 2]) -> Option<(usize, usize)> {
-    match view.session.text_field_menu {
-        Some((key, target)) if key == (page, at) => target,
-        _ => {
-            let target = doc.text_field_target(page, at);
-            view.session.text_field_menu = Some(((page, at), target));
-            target
-        }
-    }
+/// The printed value under the screen point of a right-click, read once as the menu opens: a right-click inside a
+/// paragraph open for typing reaches no page part, so the point comes from the pointer itself.
+fn text_value_under(view: &DocView, doc: &pdfcraft_engine::Document, info: &DocInfo, screen: egui::Pos2) -> Option<(usize, usize, usize)> {
+    let placed = view.session.placed.iter().find(|p| p.rect.contains(screen))?;
+    let at = crate::tools::link_ui::to_user(placed, info, screen)?;
+    doc.text_field_target(placed.page, at).map(|(line, word)| (placed.page, line, word))
 }
 
 /// Shows the page menu every pass. The menu opens itself on the opener's context trigger and keeps its own open
@@ -441,14 +437,15 @@ pub(crate) fn show(
     if std::mem::take(&mut view.session.context_held) {
         return pick;
     }
+    let right_click = ui.input(|i| if i.pointer.button_pressed(egui::PointerButton::Secondary) { i.pointer.interact_pos() } else { None });
+    if let Some(at) = right_click {
+        view.session.text_field_menu = if cx.tool == QuickTool::EditText { Some((at, text_value_under(view, cx.doc, cx.info, at))) } else { None };
+    }
     let mut menu = Menu::context(tl!("Page").to_string(), opener);
     if let Some(request) = request {
         menu = menu.anchor(Anchor::Point(request.at));
     }
     let shown = menu.show(ui, |ui, _| rows(ui, view, cx, menu_for, &mut pick));
     pick.closed = shown.output.closed.is_some();
-    if pick.closed {
-        view.session.text_field_menu = None;
-    }
     pick
 }
