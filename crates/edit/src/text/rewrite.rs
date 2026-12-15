@@ -1637,7 +1637,8 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
         }
         in_moved_clip.extend(selected.range(q..end).copied());
     }
-    let mut moved = in_moved_clip.len();
+    let is_show = |k: &usize| ops.get(*k).is_some_and(|o| o.is("Tj") || o.is("TJ") || o.is("'") || o.is("\""));
+    let mut moved = in_moved_clip.iter().filter(|k| is_show(k)).count();
     for s in shown.into_iter().filter(|s| selected.contains(&s.op)) {
         if !(0..=3).contains(&s.state.render_mode) {
             return Err(EditError::Invalid("text used as a clipping path cannot be moved in a group".into()));
@@ -1702,7 +1703,7 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
         patches.insert(s.op, replacement);
         moved += 1;
     }
-    if moved != selected.len() {
+    if moved != selected.iter().filter(|k| is_show(k)).count() {
         return Err(EditError::Invalid("a selected text operation cannot be moved".into()));
     }
     let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));

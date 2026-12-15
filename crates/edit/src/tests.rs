@@ -9075,6 +9075,19 @@ fn right_to_left_runs_drawn_from_the_left_read_from_the_right() {
     assert_eq!(blocks, ["בדיוק שלום"]);
 }
 
+/// A paragraph with a marked span inside it (browsers mark a letter and its tanween with the text
+/// it stands for) moves: the span's markers are part of the paragraph but draw nothing to move.
+#[test]
+fn a_paragraph_with_a_marked_span_moves() {
+    let mut doc = text_page("BT /F1 12 Tf 50 700 Td (Paid ) Tj /Span <</ActualText (cash)>> BDC (in cash) Tj EMC ( today) Tj ET");
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref().is_some_and(|t| t.contains("today"))).unwrap();
+    let (above, below) = ([40.0, 690.0, 340.0, 715.0], [40.0, 540.0, 340.0, 565.0]);
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [0.0, -150.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(ink_in(&doc, below) > 50, "the paragraph shows where it was moved");
+    assert_eq!(ink_in(&doc, above), 0, "nothing stays behind");
+}
+
 /// The report: Edit text showed "בדיוק" (exactly) reversed, because the line was read in the
 /// order the page draws it.
 #[test]
